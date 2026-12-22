@@ -1,135 +1,174 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
-import { User, Lock, Mail, Shield } from 'lucide-react';
-import './Register.css';
+import { AlertCircle, ArrowLeft, Eye, EyeOff, Lock, Mail, User } from 'lucide-react';
+import { useAuth } from '../context/AuthContext';
+import BrandLogo from '../components/BrandLogo';
+import { PageTransition } from '../components/MotionPrimitives';
+import './Auth.css';
 
 const Register = () => {
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [role, setRole] = useState('Staff');
+  const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState('');
-  const [loading, setLoading] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+
+  const { register, isAuthenticated } = useAuth();
   const navigate = useNavigate();
 
-  const handleRegister = async (e) => {
+  useEffect(() => {
+    if (isAuthenticated) {
+      navigate('/dashboard', { replace: true });
+    }
+  }, [isAuthenticated, navigate]);
+
+  const handleSubmit = async (e) => {
     e.preventDefault();
     setError('');
-    setLoading(true);
-    
+
+    if (name.trim().length < 2) {
+      setError('Full name must be at least 2 characters.');
+      return;
+    }
+    if (password.length < 6) {
+      setError('Password must be at least 6 characters.');
+      return;
+    }
+
+    setSubmitting(true);
     try {
-      const API_URL = import.meta.env.VITE_API_URL || '';
-      const response = await fetch(`${API_URL}/api/auth/register`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ name, email, password, role }),
+      const data = await register({
+        name: name.trim(),
+        email: email.trim(),
+        password
       });
-      
-      const data = await response.json();
-      
-      if (response.ok) {
-        // Registration successful
-        navigate('/login');
+      if (data.token) {
+        navigate('/dashboard', { replace: true });
       } else {
-        // Registration failed
-        setError(data.message || 'Registration failed');
+        navigate('/login');
       }
     } catch (err) {
-      setError('Network error. Is the backend running?');
+      setError(err.message || 'Registration failed. Please try again.');
     } finally {
-      setLoading(false);
+      setSubmitting(false);
     }
   };
 
   return (
-    <div className="register-container">
-      <div className="register-background"></div>
-      
-      <div className="glass-card register-card animate-fade-in">
-        <div className="register-header stagger-1 animate-fade-in">
-          <h2>Create Account</h2>
-          <p>Join the FreshDetect platform</p>
+    <PageTransition className="auth-shell">
+      <div className="auth-brand-pane">
+        <div className="auth-brand-top">
+          <Link to="/" className="auth-back-link">
+            <ArrowLeft size={16} /> Back to overview
+          </Link>
+          <BrandLogo light size="lg" />
         </div>
-        
-        {error && (
-          <div className="stagger-1 animate-fade-in" style={{ backgroundColor: 'rgba(239, 68, 68, 0.2)', color: '#ef4444', padding: '12px', borderRadius: '8px', marginBottom: '16px', fontSize: '0.9rem', border: '1px solid rgba(239, 68, 68, 0.5)' }}>
-            {error}
-          </div>
-        )}
-        
-        <form onSubmit={handleRegister} className="register-form">
-          <div className="input-group stagger-2 animate-fade-in">
-            <label className="input-label">Full Name</label>
-            <div className="input-with-icon">
-              <User size={18} className="input-icon" />
-              <input 
-                type="text" 
-                className="input-field" 
-                placeholder="John Doe"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                required 
-              />
-            </div>
-          </div>
 
-          <div className="input-group stagger-3 animate-fade-in">
-            <label className="input-label">Email Address</label>
-            <div className="input-with-icon">
-              <Mail size={18} className="input-icon" />
-              <input 
-                type="email" 
-                className="input-field" 
-                placeholder="admin@freshdetect.com"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                required 
-              />
-            </div>
-          </div>
-          
-          <div className="input-group stagger-4 animate-fade-in">
-            <label className="input-label">Password</label>
-            <div className="input-with-icon">
-              <Lock size={18} className="input-icon" />
-              <input 
-                type="password" 
-                className="input-field" 
-                placeholder="••••••••"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                required 
-              />
-            </div>
-          </div>
+        <div className="auth-brand-body">
+          <h1>Standardize produce inspection across your team.</h1>
+          <p>
+            Create an operator or administrator account to scan produce samples, save batches
+            to inventory, and review freshness trends.
+          </p>
+        </div>
 
-          <div className="input-group stagger-5 animate-fade-in">
-            <label className="input-label">Role</label>
-            <div className="input-with-icon">
-              <Shield size={18} className="input-icon" />
-              <select 
-                className="input-field custom-select"
-                value={role}
-                onChange={(e) => setRole(e.target.value)}
-              >
-                <option value="Staff">Staff</option>
-                <option value="Admin">Admin</option>
-              </select>
-            </div>
-          </div>
-          
-          <button type="submit" className="btn btn-primary register-btn stagger-5 animate-fade-in w-full" disabled={loading}>
-            {loading ? 'Creating Account...' : 'Create Account'}
-          </button>
-        </form>
-        
-        <div className="register-footer stagger-5 animate-fade-in">
-          <p>Already have an account? <Link to="/login">Sign in here</Link></p>
+        <div className="auth-brand-footer">
+          <span>Bcrypt Password Hashing</span>
+          <span>•</span>
+          <span>Role-Based Access</span>
         </div>
       </div>
-    </div>
+
+      <div className="auth-form-pane">
+        <div className="auth-card">
+          <div className="auth-mobile-logo">
+            <BrandLogo />
+          </div>
+
+          <div className="auth-card-header">
+            <h2>Create your account</h2>
+            <p>Set up access to the FreshDetect workspace.</p>
+          </div>
+
+          {error && (
+            <div className="alert-banner alert-error" role="alert">
+              <AlertCircle size={18} style={{ flexShrink: 0, marginTop: '1px' }} />
+              <span>{error}</span>
+            </div>
+          )}
+
+          <form onSubmit={handleSubmit} className="auth-form" noValidate>
+            <div className="field-group">
+              <label htmlFor="reg-name" className="field-label">Full Name</label>
+              <div className="input-wrap">
+                <User size={17} className="input-icon-left" />
+                <input
+                  id="reg-name"
+                  type="text"
+                  className="field-input has-icon"
+                  placeholder="Dr. Ananya Rao"
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  autoComplete="name"
+                  required
+                />
+              </div>
+            </div>
+
+            <div className="field-group">
+              <label htmlFor="reg-email" className="field-label">Email Address</label>
+              <div className="input-wrap">
+                <Mail size={17} className="input-icon-left" />
+                <input
+                  id="reg-email"
+                  type="email"
+                  className="field-input has-icon"
+                  placeholder="ananya@freshdetect.com"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  autoComplete="email"
+                  required
+                />
+              </div>
+            </div>
+
+            <div className="field-group">
+              <label htmlFor="reg-password" className="field-label">Password (min. 6 characters)</label>
+              <div className="input-wrap">
+                <Lock size={17} className="input-icon-left" />
+                <input
+                  id="reg-password"
+                  type={showPassword ? 'text' : 'password'}
+                  className="field-input has-icon has-right-btn"
+                  placeholder="Create a secure password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  autoComplete="new-password"
+                  required
+                />
+                <button
+                  type="button"
+                  className="password-toggle-btn"
+                  onClick={() => setShowPassword((prev) => !prev)}
+                  aria-label={showPassword ? 'Hide password' : 'Show password'}
+                >
+                  {showPassword ? <EyeOff size={17} /> : <Eye size={17} />}
+                </button>
+              </div>
+            </div>
+
+            <button type="submit" className="btn btn-primary w-full btn-lg" disabled={submitting}>
+              {submitting ? 'Creating Account...' : 'Create Account'}
+            </button>
+          </form>
+
+          <p className="auth-switch-text">
+            Already have an account? <Link to="/login">Sign in</Link>
+          </p>
+        </div>
+      </div>
+    </PageTransition>
   );
 };
 
