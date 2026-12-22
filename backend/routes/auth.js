@@ -4,7 +4,7 @@ const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const mongoose = require('mongoose');
 const User = require('../models/User');
-const { authMiddleware, getJwtSecret } = require('../middleware/auth');
+const { authMiddleware, getJwtSecret, isPresentationModeEnabled } = require('../middleware/auth');
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const DEFAULT_ROLE = 'Staff';
@@ -43,8 +43,12 @@ router.post('/register', async (req, res) => {
 
     const normalizedEmail = email.trim().toLowerCase();
 
-    // Presentation Mode Bypass
     if (mongoose.connection.readyState !== 1) {
+      if (!isPresentationModeEnabled()) {
+        return res.status(503).json({
+          message: 'Database unavailable. Registration is currently disabled.'
+        });
+      }
       const demoUser = {
         id: `demo-${Buffer.from(normalizedEmail).toString('hex').slice(0, 12)}`,
         name: name.trim(),
@@ -104,8 +108,12 @@ router.post('/login', async (req, res) => {
 
     const normalizedEmail = email.trim().toLowerCase();
 
-    // Presentation Mode Bypass
     if (mongoose.connection.readyState !== 1) {
+      if (!isPresentationModeEnabled()) {
+        return res.status(503).json({
+          message: 'Database unavailable. Authentication service is temporarily unavailable.'
+        });
+      }
       const demoUser = {
         id: `demo-${Buffer.from(normalizedEmail).toString('hex').slice(0, 12)}`,
         name: 'Workspace Operator',
@@ -144,6 +152,9 @@ router.post('/login', async (req, res) => {
 router.get('/me', authMiddleware, async (req, res) => {
   try {
     if (mongoose.connection.readyState !== 1) {
+      if (!isPresentationModeEnabled()) {
+        return res.status(503).json({ message: 'Database unavailable.' });
+      }
       return res.json({ user: req.user });
     }
 
@@ -176,6 +187,9 @@ router.put('/profile', authMiddleware, async (req, res) => {
     }
 
     if (mongoose.connection.readyState !== 1) {
+      if (!isPresentationModeEnabled()) {
+        return res.status(503).json({ message: 'Database unavailable.' });
+      }
       const updated = {
         ...req.user,
         name: name ? name.trim() : req.user.name

@@ -6,7 +6,7 @@ const axios = require('axios');
 const FormData = require('form-data');
 const mongoose = require('mongoose');
 const ScanHistory = require('../models/ScanHistory');
-const { authMiddleware } = require('../middleware/auth');
+const { authMiddleware, isPresentationModeEnabled } = require('../middleware/auth');
 
 // Store uploaded image in memory
 const storage = multer.memoryStorage();
@@ -108,19 +108,44 @@ router.post('/scan', authMiddleware, upload.single('image'), async (req, res) =>
                     headers: {
                         ...formData.getHeaders()
                     },
-                    timeout: 120000
+                    timeout: Number(process.env.PYTHON_API_TIMEOUT_MS) || 120000
                 }
             );
 
-            aiResult = pythonResponse.data.analysis;
+            aiResult = pythonResponse.data?.analysis;
 
-            if (!aiResult || aiResult.status === 'ERROR') {
-                throw new Error('Invalid response from Python AI service');
+            const hasValidFields =
+                aiResult &&
+                typeof aiResult === 'object' &&
+                typeof aiResult.status === 'string' &&
+                aiResult.status.trim().length > 0 &&
+                aiResult.status !== 'ERROR' &&
+                typeof aiResult.foodName === 'string' &&
+                aiResult.foodName.trim().length > 0 &&
+                Number.isFinite(Number(aiResult.score)) &&
+                Number.isFinite(Number(aiResult.confidence));
+
+            if (!hasValidFields) {
+                const invalidErr = new Error('Invalid or incomplete response from Python AI service');
+                invalidErr.isInvalidMlResponse = true;
+                throw invalidErr;
             }
 
         } catch (pythonError) {
+            if (!isPresentationModeEnabled()) {
+                console.error('Python ML service error:', pythonError.message);
+                if (pythonError.isInvalidMlResponse || pythonError.response) {
+                    return res.status(502).json({
+                        message: 'Food freshness ML service returned an invalid response. Please try again later.'
+                    });
+                }
+                return res.status(503).json({
+                    message: 'Food freshness ML service is currently unavailable. Please try again later.'
+                });
+            }
+
             console.warn(
-                'Python API failed. Using fallback result:',
+                'Python API failed in Presentation Mode. Using demo fallback:',
                 pythonError.message
             );
 

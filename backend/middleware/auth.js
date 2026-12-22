@@ -1,5 +1,12 @@
 const jwt = require('jsonwebtoken');
 
+function isPresentationModeEnabled() {
+  return (
+    process.env.NODE_ENV !== 'production' &&
+    String(process.env.ALLOW_PRESENTATION_MODE).toLowerCase() === 'true'
+  );
+}
+
 function getJwtSecret() {
   if (process.env.JWT_SECRET && process.env.JWT_SECRET.trim().length > 0) {
     return process.env.JWT_SECRET;
@@ -64,5 +71,6 @@ function requireRole(...roles) {
 module.exports = {
   authMiddleware,
   requireRole,
-  getJwtSecret
+  getJwtSecret,
+  isPresentationModeEnabled
 };

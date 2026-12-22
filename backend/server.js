@@ -36,6 +36,7 @@ app.use(express.json());
 const authRoutes = require('./routes/auth');
 const inventoryRoutes = require('./routes/inventory');
 const analysisRoutes = require('./routes/analysis');
+const { isPresentationModeEnabled } = require('./middleware/auth');
 
 app.use('/api/auth', authRoutes);
 app.use('/api/inventory', inventoryRoutes);
@@ -56,7 +57,11 @@ app.get('/api/health', (req, res) => {
 const connectDB = async () => {
     let uri = process.env.MONGODB_URI;
     if (!uri || uri.length < 20 || !uri.startsWith('mongodb')) {
-        console.log("Running in PRESENTATION MODE (Stateless). Bypassing MongoDB...");
+        if (isPresentationModeEnabled()) {
+            console.log("Running in PRESENTATION MODE (Stateless). Bypassing MongoDB...");
+        } else {
+            console.warn("MONGODB_URI not configured. Auth and database endpoints will fail closed with HTTP 503.");
+        }
     } else {
         try {
             await mongoose.connect(uri);
@@ -69,4 +74,9 @@ const connectDB = async () => {
         console.log(`Server is running on port ${PORT}`);
     });
 };
-connectDB();
+
+if (require.main === module) {
+    connectDB();
+}
+
+module.exports = app;
