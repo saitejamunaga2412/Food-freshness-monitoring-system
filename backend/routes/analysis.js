@@ -12,6 +12,8 @@ const { authMiddleware, isPresentationModeEnabled } = require('../middleware/aut
 const storage = multer.memoryStorage();
 const upload = multer({ storage });
 
+const ALLOWED_ML_STATUSES = new Set(['FRESH', 'SPOILED']);
+
 // Food categories
 const FRUITS = [
     'apple', 'banana', 'grape', 'grapes', 'guava',
@@ -60,7 +62,9 @@ function getSpoilageRisk(status, score) {
 router.get('/history', authMiddleware, async (req, res) => {
     try {
         if (mongoose.connection.readyState !== 1) {
-            return res.json([]);
+            return res.status(503).json({
+                message: 'Database unavailable. Scan history cannot be retrieved.'
+            });
         }
         const query = req.user.role === 'Admin'
             ? {}
@@ -114,22 +118,37 @@ router.post('/scan', authMiddleware, upload.single('image'), async (req, res) =>
 
             aiResult = pythonResponse.data?.analysis;
 
+            const normalizedStatus =
+                typeof aiResult?.status === 'string'
+                    ? aiResult.status.trim().toUpperCase()
+                    : '';
+
             const hasValidFields =
                 aiResult &&
                 typeof aiResult === 'object' &&
-                typeof aiResult.status === 'string' &&
-                aiResult.status.trim().length > 0 &&
-                aiResult.status !== 'ERROR' &&
+                ALLOWED_ML_STATUSES.has(normalizedStatus) &&
                 typeof aiResult.foodName === 'string' &&
                 aiResult.foodName.trim().length > 0 &&
-                Number.isFinite(Number(aiResult.score)) &&
-                Number.isFinite(Number(aiResult.confidence));
+                typeof aiResult.score === 'number' &&
+                Number.isFinite(aiResult.score) &&
+                aiResult.score >= 0 &&
+                aiResult.score <= 100 &&
+                typeof aiResult.confidence === 'number' &&
+                Number.isFinite(aiResult.confidence) &&
+                aiResult.confidence >= 0 &&
+                aiResult.confidence <= 100;
 
             if (!hasValidFields) {
                 const invalidErr = new Error('Invalid or incomplete response from Python AI service');
                 invalidErr.isInvalidMlResponse = true;
                 throw invalidErr;
             }
+
+            aiResult = {
+                ...aiResult,
+                foodName: aiResult.foodName.trim(),
+                status: aiResult.status.trim()
+            };
 
         } catch (pythonError) {
             if (!isPresentationModeEnabled()) {
@@ -260,28 +279,22 @@ router.post('/scan', authMiddleware, upload.single('image'), async (req, res) =>
         }
 
         // Validate AI result
-        if (!aiResult || typeof aiResult !== 'object') {
+        if (
+            !aiResult ||
+            typeof aiResult !== 'object' ||
+            typeof aiResult.foodName !== 'string' ||
+            !aiResult.foodName.trim() ||
+            typeof aiResult.score !== 'number' ||
+            !Number.isFinite(aiResult.score) ||
+            typeof aiResult.confidence !== 'number' ||
+            !Number.isFinite(aiResult.confidence)
+        ) {
             throw new Error('AI analysis returned an invalid result');
         }
 
         // Normalize confidence to decimal format
-        if (Number(aiResult.confidence) > 1) {
-            aiResult.confidence = Number(aiResult.confidence) / 100;
-        }
-
-        if (aiResult.confidence == null) {
-            aiResult.confidence = 0;
-        }
-
-        // Ensure food name exists
-        if (!aiResult.foodName) {
-            const lowerName = req.file.originalname.toLowerCase();
-
-            if (lowerName.includes('bread')) aiResult.foodName = 'Bread';
-            else if (lowerName.includes('tomato')) aiResult.foodName = 'Tomato';
-            else if (lowerName.includes('apple')) aiResult.foodName = 'Apple';
-            else if (lowerName.includes('banana')) aiResult.foodName = 'Banana';
-            else aiResult.foodName = 'Food Item';
+        if (aiResult.confidence > 1) {
+            aiResult.confidence = aiResult.confidence / 100;
         }
 
         // Ensure recommendation exists
@@ -337,7 +350,7 @@ router.post('/scan', authMiddleware, upload.single('image'), async (req, res) =>
                     food_type: foodType,
                     freshness_score: freshnessScore,
                     freshness_category: freshnessStatus,
-                    detection_confidence: Number(aiResult.confidence) || 0,
+                    detection_confidence: Number(aiResult.confidence),
                     spoilage_risk: spoilageRisk,
                     estimated_shelf_life:
                         aiResult.recommendation?.shelfLife || 'Not Estimated',
@@ -345,6 +358,7 @@ router.post('/scan', authMiddleware, upload.single('image'), async (req, res) =>
                 });
 
                 await newScan.save();
+                aiResult.historySaved = true;
 
                 console.log(
                     'Scan history saved successfully:',
@@ -356,12 +370,16 @@ router.post('/scan', authMiddleware, upload.single('image'), async (req, res) =>
                     'Could not save scan history:',
                     dbError.message
                 );
+                aiResult.historySaved = false;
+                aiResult.historyWarning = 'Scan completed, but scan history could not be saved.';
             }
 
         } else {
             console.warn(
                 'MongoDB is not connected. Scan history was not saved.'
             );
+            aiResult.historySaved = false;
+            aiResult.historyWarning = 'Database is not connected; scan history was not saved.';
         }
 
         // Return result to frontend

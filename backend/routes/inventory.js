@@ -2,7 +2,7 @@ const express = require('express');
 const router = express.Router();
 const FoodItem = require('../models/FoodItem');
 const mongoose = require('mongoose');
-const { authMiddleware } = require('../middleware/auth');
+const { authMiddleware, isPresentationModeEnabled } = require('../middleware/auth');
 
 // Enhanced Dummy data for presentation mode
 const DUMMY_INVENTORY = [
@@ -31,6 +31,11 @@ function canAccessItem(item, user) {
 router.get('/', async (req, res) => {
   try {
     if (mongoose.connection.readyState !== 1) {
+      if (!isPresentationModeEnabled()) {
+        return res.status(503).json({
+          message: 'Database unavailable. Inventory cannot be retrieved.'
+        });
+      }
       const visible = req.user.role === 'Admin'
         ? DUMMY_INVENTORY
         : DUMMY_INVENTORY.filter((item) => item.addedBy === req.user.id);
@@ -49,6 +54,11 @@ router.get('/', async (req, res) => {
 router.post('/', async (req, res) => {
   try {
     if (mongoose.connection.readyState !== 1) {
+      if (!isPresentationModeEnabled()) {
+        return res.status(503).json({
+          message: 'Database unavailable. Inventory item cannot be saved.'
+        });
+      }
       const newItem = {
         _id: Math.random().toString(36).slice(2, 11),
         ...req.body,
@@ -81,12 +91,22 @@ router.post('/', async (req, res) => {
 router.put('/:id', async (req, res) => {
   try {
     if (mongoose.connection.readyState !== 1) {
+      if (!isPresentationModeEnabled()) {
+        return res.status(503).json({
+          message: 'Database unavailable. Inventory item cannot be updated.'
+        });
+      }
       const idx = DUMMY_INVENTORY.findIndex((item) => item._id === req.params.id);
       if (idx === -1) return res.status(404).json({ message: 'Item not found' });
       if (!canAccessItem(DUMMY_INVENTORY[idx], req.user)) {
         return res.status(403).json({ message: 'Forbidden: you do not own this item' });
       }
-      DUMMY_INVENTORY[idx] = { ...DUMMY_INVENTORY[idx], ...req.body };
+      const allowedUpdates = ['name', 'category', 'score', 'status', 'shelfLife', 'recommendation', 'expiryDate'];
+      for (const key of allowedUpdates) {
+        if (req.body[key] !== undefined) {
+          DUMMY_INVENTORY[idx][key] = req.body[key];
+        }
+      }
       return res.json(DUMMY_INVENTORY[idx]);
     }
 
@@ -117,6 +137,11 @@ router.put('/:id', async (req, res) => {
 router.delete('/:id', async (req, res) => {
   try {
     if (mongoose.connection.readyState !== 1) {
+      if (!isPresentationModeEnabled()) {
+        return res.status(503).json({
+          message: 'Database unavailable. Inventory item cannot be deleted.'
+        });
+      }
       const idx = DUMMY_INVENTORY.findIndex((item) => item._id === req.params.id);
       if (idx === -1) return res.status(404).json({ message: 'Item not found' });
       if (!canAccessItem(DUMMY_INVENTORY[idx], req.user)) {
