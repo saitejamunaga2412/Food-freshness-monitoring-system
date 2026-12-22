@@ -1,213 +1,359 @@
+
 const express = require('express');
 const router = express.Router();
 const multer = require('multer');
 const axios = require('axios');
 const FormData = require('form-data');
 const mongoose = require('mongoose');
+const ScanHistory = require('../models/ScanHistory');
+const { authMiddleware } = require('../middleware/auth');
 
-// Set up multer for handling memory storage (we'll forward it directly to Python)
+// Store uploaded image in memory
 const storage = multer.memoryStorage();
-const upload = multer({ storage: storage });
+const upload = multer({ storage });
 
-// AI Analysis Endpoint
-router.post('/scan', upload.single('image'), async (req, res) => {
-  try {
-    if (!req.file) {
-      return res.status(400).json({ message: 'No image uploaded' });
+// Food categories
+const FRUITS = [
+    'apple', 'banana', 'grape', 'grapes', 'guava',
+    'jujube', 'kaki', 'lime', 'mango', 'orange',
+    'papaya', 'peach', 'pear', 'pomegranate',
+    'strawberry', 'watermelon'
+];
+
+const VEGETABLES = [
+    'bellpepper', 'bittergourd', 'carrot',
+    'cucumber', 'potato', 'tomato'
+];
+
+// Get food category
+function getFoodType(foodName) {
+    const normalizedName = foodName
+        .toLowerCase()
+        .replace(/[\s-]/g, '');
+
+    if (FRUITS.includes(normalizedName)) return 'Fruits';
+    if (VEGETABLES.includes(normalizedName)) return 'Vegetables';
+
+    return 'Other';
+}
+
+// Get spoilage risk
+function getSpoilageRisk(status, score) {
+    const normalizedStatus = status.toUpperCase();
+
+    if (normalizedStatus === 'SPOILED') return 'High';
+
+    if (
+        normalizedStatus === 'NEAR EXPIRY' ||
+        normalizedStatus === 'WARNING' ||
+        score < 60
+    ) {
+        return 'Medium';
     }
 
-    // Prepare form data to send to Python Microservice
-    const formData = new FormData();
-    formData.append('file', req.file.buffer, {
-      filename: req.file.originalname,
-      contentType: req.file.mimetype,
-    });
+    if (normalizedStatus === 'FRESH') return 'Low';
 
-    // Call Python FastAPI service
-    // Use Python service from environment variable or fallback to localhost
-    const pythonApiUrl = process.env.PYTHON_API_URL || 'http://localhost:8000';
-    let aiResult;
+    return 'Unknown';
+}
+
+// GET: Fetch scan history for authenticated user
+router.get('/history', authMiddleware, async (req, res) => {
     try {
-        const pythonResponse = await axios.post(`${pythonApiUrl}/api/analyze`, formData, {
-            headers: {
-                ...formData.getHeaders(),
-            }
+        if (mongoose.connection.readyState !== 1) {
+            return res.json([]);
+        }
+        const query = req.user.role === 'Admin'
+            ? {}
+            : { user_id: String(req.user.id) };
+        const history = await ScanHistory.find(query)
+            .sort({ created_at: -1 })
+            .limit(50);
+        return res.json(history);
+    } catch (error) {
+        return res.status(500).json({
+            message: 'Error fetching scan history',
+            error: error.message
         });
-        aiResult = pythonResponse.data.analysis;
-        
-        // If Python API is alive but failed to load the model (e.g., Render Free Tier Out-Of-Memory), force Fallback Mode
-        if (aiResult && aiResult.status === "ERROR") {
-            throw new Error("Python model failed to load (OOM). Triggering Fallback AI.");
+    }
+});
+
+// POST: Analyze food image
+router.post('/scan', authMiddleware, upload.single('image'), async (req, res) => {
+    try {
+        if (!req.file) {
+            return res.status(400).json({
+                message: 'No image uploaded'
+            });
         }
-    } catch (pythonError) {
-        console.warn("Python API failed (likely asleep). Using Fallback AI result.", pythonError.message);
-        // Fallback mock AI result for presentation mode simulating 2-stage pipeline
-        const lowerName = (req.file ? req.file.originalname.toLowerCase() : '');
-        const isSpoiled = lowerName.includes('spoil') || lowerName.includes('rotten') || lowerName.includes('mold') || lowerName.includes('decay') || lowerName.includes('black') || lowerName.includes('bad') || lowerName.includes('overripe') || lowerName.includes('waste');
-        const isNearExpiry = lowerName.includes('tomato') || lowerName.includes('expiry') || lowerName.includes('near');
-        
-        let detectedName = "Food Item";
-        if (lowerName.includes('bread')) detectedName = "Bread";
-        else if (lowerName.includes('tomato')) detectedName = "Tomato";
-        else if (lowerName.includes('apple')) detectedName = "Apple";
-        else if (lowerName.includes('banana')) detectedName = "Banana";
-        else if (lowerName.includes('grape')) detectedName = "Grapes";
-        else if (lowerName.includes('strawberry')) detectedName = "Strawberry";
-        else detectedName = "Apple"; // Ultimate fallback
-        
-        let status = "Fresh";
-        let score = 94;
-        let recommendation = {};
-        
-        if (isSpoiled) {
-            status = "Spoiled";
-            score = 22;
-            recommendation = {
-                type: "Disposal Guide",
-                shelfLife: "0 Days (Spoiled)",
-                action: "Compost / Biogas processing",
-                reason: "Item has completely spoiled and is unfit for consumption."
-            };
-        } else if (isNearExpiry) {
-            status = "Near Expiry";
-            score = 45;
-            recommendation = {
-                type: "Storage",
-                consumeWithin: "2 Days",
-                shelfLife: "2 Days",
-                temperature: "10–15°C",
-                humidity: "85–90%",
-                area: "Kitchen Basket",
-                packaging: "Paper Bag",
-                action: "Use immediately for soup or curry."
-            };
-        } else {
-            let temp = "0–4°C";
-            let hum = "90–95%";
-            let area = "Refrigerator";
-            let pack = "Perforated Plastic Bag";
-            let sl = "30–45 Days";
-            let tip = "Store properly to maximize freshness.";
-            
-            if (detectedName === "Banana") {
-                temp = "15–20°C";
-                hum = "85–90%";
-                area = "Countertop";
-                pack = "Open Air or Banana Tree";
-                sl = "5–7 Days";
-                tip = "Store at room temperature. Do not refrigerate to avoid peel blackening.";
-            } else if (detectedName === "Apple") {
-                tip = "Keep away from bananas and ethylene producers.";
-            } else if (detectedName === "Tomato") {
-                temp = "12–15°C";
-                area = "Countertop";
-                pack = "Open Air";
-                sl = "7–14 Days";
-                tip = "Store at room temperature to preserve flavor and texture.";
-            } else if (detectedName === "Bread") {
-                temp = "15–25°C";
-                hum = "Low";
-                area = "Bread Box or Pantry";
-                pack = "Paper or Bread Bag";
-                sl = "3–5 Days";
-                tip = "Store in a cool, dry place. Avoid refrigeration which causes staling.";
+
+        // Prepare image for Python FastAPI
+        const formData = new FormData();
+
+        formData.append('file', req.file.buffer, {
+            filename: req.file.originalname,
+            contentType: req.file.mimetype
+        });
+
+        const pythonApiUrl =
+            process.env.PYTHON_API_URL || 'http://localhost:8000';
+
+        let aiResult;
+
+        // Call Python AI model
+        try {
+            const pythonResponse = await axios.post(
+                `${pythonApiUrl}/api/analyze`,
+                formData,
+                {
+                    headers: {
+                        ...formData.getHeaders()
+                    },
+                    timeout: 120000
+                }
+            );
+
+            aiResult = pythonResponse.data.analysis;
+
+            if (!aiResult || aiResult.status === 'ERROR') {
+                throw new Error('Invalid response from Python AI service');
             }
 
-            recommendation = {
-                type: "Storage Recommendation",
-                temperature: temp,
-                humidity: hum,
-                area: area,
-                packaging: pack,
-                shelfLife: sl,
-                tips: tip
+        } catch (pythonError) {
+            console.warn(
+                'Python API failed. Using fallback result:',
+                pythonError.message
+            );
+
+            // Fallback result: filename-based demo logic, not ML prediction
+            const lowerName = req.file.originalname.toLowerCase();
+
+            const isSpoiled =
+                lowerName.includes('spoil') ||
+                lowerName.includes('rotten') ||
+                lowerName.includes('mold') ||
+                lowerName.includes('decay') ||
+                lowerName.includes('black') ||
+                lowerName.includes('bad') ||
+                lowerName.includes('overripe') ||
+                lowerName.includes('waste');
+
+            const isNearExpiry =
+                lowerName.includes('tomato') ||
+                lowerName.includes('expiry') ||
+                lowerName.includes('near');
+
+            let detectedName = 'Food Item';
+
+            if (lowerName.includes('bread')) detectedName = 'Bread';
+            else if (lowerName.includes('tomato')) detectedName = 'Tomato';
+            else if (lowerName.includes('apple')) detectedName = 'Apple';
+            else if (lowerName.includes('banana')) detectedName = 'Banana';
+            else if (lowerName.includes('grape')) detectedName = 'Grapes';
+            else if (lowerName.includes('strawberry')) detectedName = 'Strawberry';
+            else detectedName = 'Apple';
+
+            let status = 'Fresh';
+            let score = 94;
+            let recommendation = {};
+
+            if (isSpoiled) {
+                status = 'Spoiled';
+                score = 22;
+
+                recommendation = {
+                    type: 'Disposal Guide',
+                    shelfLife: '0 Days (Spoiled)',
+                    action: 'Compost / Biogas processing',
+                    reason: 'Item has completely spoiled.'
+                };
+
+            } else if (isNearExpiry) {
+                status = 'Near Expiry';
+                score = 45;
+
+                recommendation = {
+                    type: 'Storage',
+                    consumeWithin: '2 Days',
+                    shelfLife: '2 Days',
+                    temperature: '10–15°C',
+                    humidity: '85–90%',
+                    area: 'Kitchen Basket',
+                    packaging: 'Paper Bag',
+                    action: 'Use immediately for soup or curry.'
+                };
+
+            } else {
+                let temp = '0–4°C';
+                let hum = '90–95%';
+                let area = 'Refrigerator';
+                let pack = 'Perforated Plastic Bag';
+                let sl = '30–45 Days';
+                let tip = 'Store properly to maximize freshness.';
+
+                if (detectedName === 'Banana') {
+                    temp = '15–20°C';
+                    hum = '85–90%';
+                    area = 'Countertop';
+                    pack = 'Open Air or Banana Tree';
+                    sl = '5–7 Days';
+                    tip = 'Store at room temperature.';
+                } else if (detectedName === 'Apple') {
+                    tip = 'Keep away from bananas and ethylene producers.';
+                } else if (detectedName === 'Tomato') {
+                    temp = '12–15°C';
+                    area = 'Countertop';
+                    pack = 'Open Air';
+                    sl = '7–14 Days';
+                    tip = 'Store at room temperature.';
+                } else if (detectedName === 'Bread') {
+                    temp = '15–25°C';
+                    hum = 'Low';
+                    area = 'Bread Box or Pantry';
+                    pack = 'Paper or Bread Bag';
+                    sl = '3–5 Days';
+                    tip = 'Store in a cool, dry place.';
+                }
+
+                recommendation = {
+                    type: 'Storage Recommendation',
+                    temperature: temp,
+                    humidity: hum,
+                    area: area,
+                    packaging: pack,
+                    shelfLife: sl,
+                    tips: tip
+                };
+            }
+
+            aiResult = {
+                foodName: detectedName,
+                status: status,
+                score: score,
+                confidence: 0.96,
+                recommendation: recommendation
             };
         }
 
-        aiResult = {
-            foodName: detectedName,
-            status: status,
-            score: score,
-            confidence: 0.96,
-            recommendation: recommendation
-        };
-    }
+        // Validate AI result
+        if (!aiResult || typeof aiResult !== 'object') {
+            throw new Error('AI analysis returned an invalid result');
+        }
 
-    // Normalize confidence if Python returned a percentage instead of a decimal
-    if (aiResult.confidence > 1) {
-        aiResult.confidence = aiResult.confidence / 100;
-    }
+        // Normalize confidence to decimal format
+        if (Number(aiResult.confidence) > 1) {
+            aiResult.confidence = Number(aiResult.confidence) / 100;
+        }
 
-    // Inject mock recommendation if the Python API is awake but missing the new Phase 3 logic
-    if (!aiResult.foodName) {
-        const lowerName = req.file.originalname.toLowerCase();
-        if (lowerName.includes('bread')) aiResult.foodName = "Bread";
-        else if (lowerName.includes('tomato')) aiResult.foodName = "Tomato";
-        else if (lowerName.includes('apple')) aiResult.foodName = "Apple";
-        else if (lowerName.includes('banana')) aiResult.foodName = "Banana";
-        else aiResult.foodName = "Food Item";
-    }
-    
-    if (!aiResult.recommendation) {
-        const currentStatus = (aiResult.status || '').toLowerCase();
-        
-        if (currentStatus === "spoiled") {
-            aiResult.recommendation = {
-                type: "Disposal Guide",
-                shelfLife: "0 Days (Spoiled)",
-                action: "Compost / Biogas processing",
-                reason: "Item has completely spoiled and is unfit for consumption."
-            };
-        } else if (currentStatus === "near expiry" || currentStatus === "warning") {
-            aiResult.recommendation = {
-                type: "Storage",
-                consumeWithin: "2 Days",
-                shelfLife: "2 Days",
-                temperature: "10–15°C",
-                humidity: "85–90%",
-                area: "Kitchen Basket",
-                packaging: "Paper Bag",
-                action: "Use immediately for soup or curry."
-            };
+        if (aiResult.confidence == null) {
+            aiResult.confidence = 0;
+        }
+
+        // Ensure food name exists
+        if (!aiResult.foodName) {
+            const lowerName = req.file.originalname.toLowerCase();
+
+            if (lowerName.includes('bread')) aiResult.foodName = 'Bread';
+            else if (lowerName.includes('tomato')) aiResult.foodName = 'Tomato';
+            else if (lowerName.includes('apple')) aiResult.foodName = 'Apple';
+            else if (lowerName.includes('banana')) aiResult.foodName = 'Banana';
+            else aiResult.foodName = 'Food Item';
+        }
+
+        // Ensure recommendation exists
+        if (!aiResult.recommendation) {
+            const currentStatus = (aiResult.status || '').toLowerCase();
+
+            if (currentStatus === 'spoiled') {
+                aiResult.recommendation = {
+                    type: 'Disposal Guide',
+                    shelfLife: '0 Days (Spoiled)',
+                    action: 'Compost / Biogas processing'
+                };
+
+            } else if (
+                currentStatus === 'near expiry' ||
+                currentStatus === 'warning'
+            ) {
+                aiResult.recommendation = {
+                    type: 'Storage',
+                    shelfLife: '2 Days',
+                    action: 'Use immediately.'
+                };
+
+            } else {
+                aiResult.recommendation = {
+                    type: 'Storage Recommendation',
+                    temperature: '0–4°C',
+                    humidity: '90–95%',
+                    area: 'Refrigerator',
+                    shelfLife: '30–45 Days',
+                    tips: 'Store properly to maximize freshness.'
+                };
+            }
+        }
+
+        // Prepare database fields
+        const foodName = aiResult.foodName;
+        const foodType = getFoodType(foodName);
+        const freshnessScore = Number(aiResult.score) || 0;
+        const freshnessStatus = aiResult.status || 'Unknown';
+
+        const spoilageRisk = getSpoilageRisk(
+            freshnessStatus,
+            freshnessScore
+        );
+
+        // Save scan result to MongoDB
+        if (mongoose.connection.readyState === 1) {
+            try {
+                const newScan = new ScanHistory({
+                    user_id: req.user?.id ? String(req.user.id) : null,
+                    food_name: foodName,
+                    food_type: foodType,
+                    freshness_score: freshnessScore,
+                    freshness_category: freshnessStatus,
+                    detection_confidence: Number(aiResult.confidence) || 0,
+                    spoilage_risk: spoilageRisk,
+                    estimated_shelf_life:
+                        aiResult.recommendation?.shelfLife || 'Not Estimated',
+                    recommendation: aiResult.recommendation || null
+                });
+
+                await newScan.save();
+
+                console.log(
+                    'Scan history saved successfully:',
+                    newScan._id
+                );
+
+            } catch (dbError) {
+                console.error(
+                    'Could not save scan history:',
+                    dbError.message
+                );
+            }
+
         } else {
-            aiResult.recommendation = {
-                type: "Storage Recommendation",
-                temperature: "0–4°C",
-                humidity: "90–95%",
-                area: "Refrigerator",
-                packaging: "Perforated Plastic Bag",
-                shelfLife: "30–45 Days",
-                tips: "Store properly to maximize freshness."
-            };
+            console.warn(
+                'MongoDB is not connected. Scan history was not saved.'
+            );
         }
-    }
 
-    // Save to database if connected
-    if (mongoose.connection.readyState === 1) {
-        try {
-            const newAnalysis = new Analysis({
-                imagePath: req.file.path,
-                result: aiResult,
-                score: aiResult.score,
-                status: aiResult.status,
-                confidence: aiResult.confidence
-            });
-            await newAnalysis.save();
-        } catch (dbErr) {
-            console.warn("Could not save to DB:", dbErr);
+        // Return result to frontend
+        return res.json(aiResult);
+
+    } catch (error) {
+        console.error('Error during AI analysis:', error.message);
+
+        if (error.response) {
+            return res.status(error.response.status).json(error.response.data);
         }
-    } else {
-        console.warn("Presentation Mode: Bypassing database save.");
-    }
 
-    res.json(aiResult);
-  } catch (error) {
-    console.error('Error during AI analysis:', error.message);
-    if (error.response) {
-      return res.status(error.response.status).json(error.response.data);
+        return res.status(500).json({
+            message: 'Error connecting to AI analysis engine',
+            error: error.message
+        });
     }
-    res.status(500).json({ message: 'Error connecting to AI analysis engine' });
-  }
 });
 
 module.exports = router;

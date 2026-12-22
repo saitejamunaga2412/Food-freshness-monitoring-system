@@ -1,120 +1,179 @@
 import React, { useState, useEffect } from 'react';
-import { Plus, Search, Filter } from 'lucide-react';
+import { Link } from 'react-router-dom';
+import { AlertCircle, Plus, Search, Trash2 } from 'lucide-react';
+import { apiRequest } from '../services/api';
+import { PageTransition } from '../components/MotionPrimitives';
 import './Inventory.css';
 
 const Inventory = () => {
   const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState('All');
+  const [deletingId, setDeletingId] = useState(null);
 
   useEffect(() => {
+    let active = true;
     const fetchInventory = async () => {
       try {
-        const API_URL = import.meta.env.VITE_API_URL || '';
-        const response = await fetch(`${API_URL}/api/inventory`, {
-          headers: {
-            'Bypass-Tunnel-Reminder': 'true'
-          }
-        });
-        if (response.ok) {
-          const data = await response.json();
-          setItems(data);
-        }
-      } catch (error) {
-        console.error("Failed to fetch inventory:", error);
+        const data = await apiRequest('/api/inventory');
+        if (active) setItems(Array.isArray(data) ? data : []);
+      } catch (err) {
+        if (active) setError(err.message || 'Failed to load inventory.');
       } finally {
-        setLoading(false);
+        if (active) setLoading(false);
       }
     };
     fetchInventory();
+    return () => {
+      active = false;
+    };
   }, []);
 
+  const handleDelete = async (id) => {
+    setDeletingId(id);
+    setError('');
+    try {
+      await apiRequest(`/api/inventory/${id}`, { method: 'DELETE' });
+      setItems((prev) => prev.filter((item) => item._id !== id));
+    } catch (err) {
+      setError(err.message || 'Unable to delete item.');
+    } finally {
+      setDeletingId(null);
+    }
+  };
+
   const filteredItems = items.filter((item) => {
-    const matchesSearch = item.name.toLowerCase().includes(searchQuery.toLowerCase());
-    const matchesFilter = statusFilter === 'All' || item.status.toUpperCase() === statusFilter.toUpperCase();
+    const matchesSearch = (item.name || '')
+      .toLowerCase()
+      .includes(searchQuery.toLowerCase());
+    const itemStatus = (item.status || '').toUpperCase();
+    const matchesFilter =
+      statusFilter === 'All' || itemStatus === statusFilter.toUpperCase();
     return matchesSearch && matchesFilter;
   });
 
   return (
-    <div className="inventory-container">
-      <div className="inventory-header">
-        <div className="search-bar">
-          <Search size={20} className="search-icon" />
-          <input 
-            type="text" 
-            placeholder="Search inventory..." 
-            className="search-input"
+    <PageTransition className="inventory-wrap">
+      <div className="inventory-toolbar">
+        <div className="search-wrap input-wrap">
+          <Search size={18} className="input-icon-left" />
+          <input
+            type="text"
+            placeholder="Search produce batches..."
+            className="field-input has-icon"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
+            aria-label="Search inventory"
           />
         </div>
-        <div className="actions" style={{ display: 'flex', gap: '10px' }}>
-          <select 
-            className="btn btn-secondary" 
-            style={{ appearance: 'auto', backgroundColor: '#1a1d21', color: '#fff', border: '1px solid #333' }}
-            value={statusFilter} 
+
+        <div className="toolbar-actions">
+          <select
+            className="field-input filter-select"
+            value={statusFilter}
             onChange={(e) => setStatusFilter(e.target.value)}
+            aria-label="Filter by status"
           >
             <option value="All">All Statuses</option>
             <option value="FRESH">Fresh Only</option>
+            <option value="NEAR EXPIRY">Near Expiry</option>
             <option value="SPOILED">Spoiled Only</option>
           </select>
-          <button className="btn btn-primary" onClick={() => alert('Please use the Freshness Scanner page to automatically add items with AI analysis!')}>
-            <Plus size={18} /> Add Item
-          </button>
+
+          <Link to="/scanner" className="btn btn-primary">
+            <Plus size={17} /> Scan New Item
+          </Link>
         </div>
       </div>
 
-      <div className="glass-card table-container">
+      {error && (
+        <div className="alert-banner alert-error" role="alert">
+          <AlertCircle size={18} />
+          <span>{error}</span>
+        </div>
+      )}
+
+      <div className="surface-card inventory-table-card">
         {loading ? (
-          <div style={{ padding: '2rem', textAlign: 'center' }}>Loading inventory...</div>
-        ) : (
-          <table className="inventory-table">
-            <thead>
-              <tr>
-                <th>Name</th>
-                <th>Category</th>
-                <th>Freshness Score</th>
-                <th>Status</th>
-                <th>Shelf Life</th>
-                <th>Recommendation</th>
-              </tr>
-            </thead>
-            <tbody>
-              {filteredItems.length > 0 ? (
-                filteredItems.map((item) => (
-                  <tr key={item._id || Math.random()}>
-                    <td><strong>{item.name}</strong></td>
-                    <td>{item.category}</td>
-                    <td>
-                      <div className="score-bar-container">
-                        <div className="score-bar" style={{ 
-                          width: `${item.score}%`,
-                          backgroundColor: item.score > 70 ? 'var(--success)' : item.score > 30 ? 'var(--warning)' : 'var(--danger)'
-                        }}></div>
-                      </div>
-                      <span className="score-text">{item.score}%</span>
-                    </td>
-                    <td>
-                      <span className={`badge badge-${item.status.toLowerCase().replace(' ', '-')}`}>{item.status}</span>
-                    </td>
-                    <td>{item.shelfLife || 'N/A'}</td>
-                    <td style={{ maxWidth: '200px', fontSize: '0.85rem' }}>{item.recommendation || 'No recommendation'}</td>
-                  </tr>
-                ))
-              ) : (
+          <div className="inventory-empty">Loading inventory ledger...</div>
+        ) : filteredItems.length > 0 ? (
+          <div className="table-scroll">
+            <table className="inv-table">
+              <thead>
                 <tr>
-                  <td colSpan="6" style={{ textAlign: 'center', padding: '2rem', opacity: 0.5 }}>
-                    No items found matching your filters.
-                  </td>
+                  <th>Produce</th>
+                  <th>Category</th>
+                  <th>Freshness Score</th>
+                  <th>Status</th>
+                  <th>Shelf Life</th>
+                  <th>Recommendation</th>
+                  <th aria-label="Actions"></th>
                 </tr>
-              )}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {filteredItems.map((item) => {
+                  const statusClass = (item.status || 'fresh')
+                    .toLowerCase()
+                    .replace(/\s+/g, '-');
+                  const score = Number(item.score) || 0;
+                  const barColor =
+                    score > 70
+                      ? 'var(--status-fresh)'
+                      : score > 30
+                      ? 'var(--status-warning)'
+                      : 'var(--status-spoiled)';
+
+                  return (
+                    <tr key={item._id}>
+                      <td>
+                        <strong>{item.name}</strong>
+                      </td>
+                      <td className="muted-cell">{item.category}</td>
+                      <td>
+                        <div className="score-cell">
+                          <div className="score-track">
+                            <div
+                              className="score-fill"
+                              style={{ width: `${score}%`, backgroundColor: barColor }}
+                            />
+                          </div>
+                          <span className="font-mono score-num">{score}%</span>
+                        </div>
+                      </td>
+                      <td>
+                        <span className={`status-badge status-${statusClass}`}>
+                          {item.status}
+                        </span>
+                      </td>
+                      <td className="muted-cell">{item.shelfLife || 'N/A'}</td>
+                      <td className="rec-cell">{item.recommendation || '—'}</td>
+                      <td className="action-cell">
+                        <button
+                          type="button"
+                          className="btn-icon-delete"
+                          onClick={() => handleDelete(item._id)}
+                          disabled={deletingId === item._id}
+                          title="Remove from inventory"
+                          aria-label={`Delete ${item.name}`}
+                        >
+                          <Trash2 size={16} />
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <div className="inventory-empty">
+            No items match your current search or filter.
+          </div>
         )}
       </div>
-    </div>
+    </PageTransition>
   );
 };
 

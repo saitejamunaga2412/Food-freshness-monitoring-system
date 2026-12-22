@@ -1,145 +1,339 @@
 import React, { useState, useEffect } from 'react';
-import { Package, AlertTriangle, ShieldCheck, Activity, Info } from 'lucide-react';
-import { PieChart, Pie, Cell, BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, Legend } from 'recharts';
+import { Link } from 'react-router-dom';
+import {
+  Activity,
+  AlertCircle,
+  AlertTriangle,
+  ArrowRight,
+  Clock,
+  Info,
+  Package,
+  ScanLine,
+  ShieldCheck
+} from 'lucide-react';
+import {
+  PieChart,
+  Pie,
+  Cell,
+  BarChart,
+  Bar,
+  XAxis,
+  YAxis,
+  Tooltip,
+  ResponsiveContainer,
+  Legend
+} from 'recharts';
+import { apiRequest } from '../services/api';
+import { PageTransition, StaggerGroup, StaggerItem } from '../components/MotionPrimitives';
 import './Dashboard.css';
 
 const Dashboard = () => {
-  const [stats, setStats] = useState({ total: 0, fresh: 0, warning: 0, spoiled: 0 });
   const [inventory, setInventory] = useState([]);
-  
+  const [scanHistory, setScanHistory] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+
   useEffect(() => {
-    // Fetch inventory to compute real analytics
-    const fetchInventory = async () => {
+    let active = true;
+
+    const loadDashboardData = async () => {
       try {
-        const API_URL = import.meta.env.VITE_API_URL || '';
-        const response = await fetch(`${API_URL}/api/inventory`);
-        if (response.ok) {
-          const data = await response.json();
-          setInventory(data);
-          
-          let fresh = 0, warning = 0, spoiled = 0;
-          data.forEach(item => {
-            if (item.status === 'Fresh') fresh++;
-            else if (item.status === 'Near Expiry' || item.status === 'Warning') warning++;
-            else spoiled++;
-          });
-          
-          setStats({ total: data.length, fresh, warning, spoiled });
-        }
-      } catch (error) {
-        console.error("Error fetching analytics data:", error);
+        const [invData, histData] = await Promise.all([
+          apiRequest('/api/inventory'),
+          apiRequest('/api/analysis/history').catch(() => [])
+        ]);
+
+        if (!active) return;
+        setInventory(Array.isArray(invData) ? invData : []);
+        setScanHistory(Array.isArray(histData) ? histData : []);
+      } catch (err) {
+        if (!active) return;
+        setError(err.message || 'Unable to load dashboard telemetry.');
+      } finally {
+        if (active) setLoading(false);
       }
     };
-    fetchInventory();
+
+    loadDashboardData();
+    return () => {
+      active = false;
+    };
   }, []);
 
-  const pieData = [
-    { name: 'Fresh', value: stats.fresh, color: '#10b981' },
-    { name: 'Near Expiry', value: stats.warning, color: '#f59e0b' },
-    { name: 'Spoiled', value: stats.spoiled, color: '#ef4444' }
-  ];
+  let fresh = 0;
+  let warning = 0;
+  let spoiled = 0;
 
-  // Group inventory by category for bar chart
+  inventory.forEach((item) => {
+    const status = (item.status || '').toLowerCase();
+    if (status === 'fresh') fresh++;
+    else if (status === 'near expiry' || status === 'warning') warning++;
+    else spoiled++;
+  });
+
+  const stats = {
+    total: inventory.length,
+    fresh,
+    warning,
+    spoiled
+  };
+
+  const pieData = [
+    { name: 'Fresh', value: stats.fresh, color: '#1d7448' },
+    { name: 'Near Expiry', value: stats.warning, color: '#b56c08' },
+    { name: 'Spoiled', value: stats.spoiled, color: '#b63327' }
+  ].filter((d) => d.value > 0);
+
   const categoryData = inventory.reduce((acc, item) => {
-    const existing = acc.find(x => x.category === item.category);
+    const cat = item.category || 'Uncategorized';
+    const existing = acc.find((x) => x.category === cat);
+    const score = Number(item.score) || 0;
     if (existing) {
       existing.count += 1;
-      existing.avgScore = ((existing.avgScore * (existing.count - 1)) + item.score) / existing.count;
+      existing.avgScore = Math.round(
+        (existing.avgScore * (existing.count - 1) + score) / existing.count
+      );
     } else {
-      acc.push({ category: item.category, count: 1, avgScore: item.score });
+      acc.push({ category: cat, count: 1, avgScore: Math.round(score) });
     }
     return acc;
   }, []);
 
+  const healthRate =
+    stats.total > 0 ? Math.round((stats.fresh / stats.total) * 100) : 0;
+
+  if (loading) {
+    return (
+      <div className="dashboard-loading">
+        Loading inventory and freshness analytics...
+      </div>
+    );
+  }
+
   return (
-    <div className="dashboard-container">
-      <div className="stats-grid">
-        <div className="glass-card stat-card">
-          <div className="stat-icon" style={{ backgroundColor: 'rgba(59, 130, 246, 0.2)', color: '#3b82f6' }}>
-            <Package size={24} />
-          </div>
-          <div className="stat-info">
-            <h3>Total Scanned</h3>
-            <p>{stats.total}</p>
-          </div>
+    <PageTransition className="dashboard-wrap">
+      {error && (
+        <div className="alert-banner alert-error" role="alert">
+          <AlertCircle size={18} />
+          <span>{error}</span>
         </div>
-        
-        <div className="glass-card stat-card">
-          <div className="stat-icon" style={{ backgroundColor: 'rgba(16, 185, 129, 0.2)', color: '#10b981' }}>
-            <ShieldCheck size={24} />
+      )}
+
+      {/* KPI Summary Cards */}
+      <StaggerGroup className="kpi-grid">
+        <StaggerItem>
+          <div className="surface-card kpi-card">
+            <div className="kpi-icon kpi-icon-neutral">
+              <Package size={20} />
+            </div>
+            <div>
+              <span className="kpi-label">Tracked Batches</span>
+              <strong className="kpi-value font-mono">{stats.total}</strong>
+            </div>
           </div>
-          <div className="stat-info">
-            <h3>Fresh Items</h3>
-            <p>{stats.fresh}</p>
+        </StaggerItem>
+
+        <StaggerItem>
+          <div className="surface-card kpi-card">
+            <div className="kpi-icon kpi-icon-fresh">
+              <ShieldCheck size={20} />
+            </div>
+            <div>
+              <span className="kpi-label">Fresh Items</span>
+              <strong className="kpi-value font-mono">{stats.fresh}</strong>
+            </div>
           </div>
-        </div>
-        
-        <div className="glass-card stat-card">
-          <div className="stat-icon" style={{ backgroundColor: 'rgba(245, 158, 11, 0.2)', color: '#f59e0b' }}>
-            <Activity size={24} />
+        </StaggerItem>
+
+        <StaggerItem>
+          <div className="surface-card kpi-card">
+            <div className="kpi-icon kpi-icon-warning">
+              <Activity size={20} />
+            </div>
+            <div>
+              <span className="kpi-label">Near Expiry</span>
+              <strong className="kpi-value font-mono">{stats.warning}</strong>
+            </div>
           </div>
-          <div className="stat-info">
-            <h3>Near Expiry</h3>
-            <p>{stats.warning}</p>
+        </StaggerItem>
+
+        <StaggerItem>
+          <div className="surface-card kpi-card">
+            <div className="kpi-icon kpi-icon-spoiled">
+              <AlertTriangle size={20} />
+            </div>
+            <div>
+              <span className="kpi-label">Spoiled</span>
+              <strong className="kpi-value font-mono">{stats.spoiled}</strong>
+            </div>
           </div>
-        </div>
-        
-        <div className="glass-card stat-card">
-          <div className="stat-icon" style={{ backgroundColor: 'rgba(239, 68, 68, 0.2)', color: '#ef4444' }}>
-            <AlertTriangle size={24} />
+        </StaggerItem>
+      </StaggerGroup>
+
+      {/* Charts */}
+      <div className="charts-grid">
+        <section className="surface-card chart-panel">
+          <div className="panel-header">
+            <h3>Freshness Distribution</h3>
+            <span className="panel-meta">By current inventory status</span>
           </div>
-          <div className="stat-info">
-            <h3>Spoiled</h3>
-            <p>{stats.spoiled}</p>
+
+          {pieData.length > 0 ? (
+            <div className="chart-box">
+              <ResponsiveContainer width="100%" height={280}>
+                <PieChart>
+                  <Pie
+                    data={pieData}
+                    dataKey="value"
+                    nameKey="name"
+                    cx="50%"
+                    cy="50%"
+                    innerRadius={62}
+                    outerRadius={96}
+                    paddingAngle={3}
+                  >
+                    {pieData.map((entry) => (
+                      <Cell key={entry.name} fill={entry.color} />
+                    ))}
+                  </Pie>
+                  <Tooltip
+                    contentStyle={{
+                      backgroundColor: '#ffffff',
+                      border: '1px solid rgba(26,36,31,0.12)',
+                      borderRadius: '10px',
+                      color: '#1a241f'
+                    }}
+                  />
+                  <Legend />
+                </PieChart>
+              </ResponsiveContainer>
+            </div>
+          ) : (
+            <div className="empty-chart">No inventory data available yet.</div>
+          )}
+        </section>
+
+        <section className="surface-card chart-panel">
+          <div className="panel-header">
+            <h3>Average Score by Category</h3>
+            <span className="panel-meta">Mean freshness percentage</span>
           </div>
-        </div>
+
+          {categoryData.length > 0 ? (
+            <div className="chart-box">
+              <ResponsiveContainer width="100%" height={280}>
+                <BarChart data={categoryData}>
+                  <XAxis dataKey="category" stroke="#526058" fontSize={12} />
+                  <YAxis domain={[0, 100]} stroke="#526058" fontSize={12} />
+                  <Tooltip
+                    contentStyle={{
+                      backgroundColor: '#ffffff',
+                      border: '1px solid rgba(26,36,31,0.12)',
+                      borderRadius: '10px',
+                      color: '#1a241f'
+                    }}
+                    cursor={{ fill: 'rgba(34, 107, 71, 0.06)' }}
+                  />
+                  <Bar
+                    dataKey="avgScore"
+                    name="Avg Freshness %"
+                    fill="#226b47"
+                    radius={[6, 6, 0, 0]}
+                  />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          ) : (
+            <div className="empty-chart">No category scores recorded yet.</div>
+          )}
+        </section>
       </div>
 
-      <div className="charts-section" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '24px', marginTop: '24px' }}>
-        <div className="glass-card chart-container" style={{ padding: '24px' }}>
-          <h3 style={{ marginBottom: '20px', fontSize: '1.2rem' }}>Freshness Distribution</h3>
-          <div style={{ width: '100%', height: 300 }}>
-            <ResponsiveContainer>
-              <PieChart>
-                <Pie data={pieData} dataKey="value" nameKey="name" cx="50%" cy="50%" outerRadius={100} label>
-                  {pieData.map((entry, index) => (
-                    <Cell key={`cell-${index}`} fill={entry.color} />
-                  ))}
-                </Pie>
-                <Tooltip contentStyle={{ backgroundColor: 'rgba(30,41,59,0.9)', border: 'none', borderRadius: '8px', color: '#fff' }} />
-                <Legend />
-              </PieChart>
-            </ResponsiveContainer>
+      {/* Operational Insights & Recent Scans */}
+      <div className="bottom-grid">
+        <section className="surface-card insights-panel">
+          <div className="insights-title-row">
+            <Info size={19} className="insights-icon" />
+            <h3>Operational Quality Summary</h3>
           </div>
-        </div>
-
-        <div className="glass-card chart-container" style={{ padding: '24px' }}>
-          <h3 style={{ marginBottom: '20px', fontSize: '1.2rem' }}>Average Score by Category</h3>
-          <div style={{ width: '100%', height: 300 }}>
-            <ResponsiveContainer>
-              <BarChart data={categoryData}>
-                <XAxis dataKey="category" stroke="#94a3b8" />
-                <YAxis stroke="#94a3b8" />
-                <Tooltip contentStyle={{ backgroundColor: 'rgba(30,41,59,0.9)', border: 'none', borderRadius: '8px', color: '#fff' }} cursor={{fill: 'rgba(255,255,255,0.05)'}} />
-                <Bar dataKey="avgScore" name="Avg Freshness %" fill="#3b82f6" radius={[4, 4, 0, 0]} />
-              </BarChart>
-            </ResponsiveContainer>
+          <ul className="insights-list">
+            <li>
+              <strong>{stats.warning}</strong>{' '}
+              {stats.warning === 1 ? 'item is' : 'items are'} nearing expiration and should be
+              prioritized for immediate dispatch or processing.
+            </li>
+            <li>
+              <strong>{stats.spoiled}</strong>{' '}
+              {stats.spoiled === 1 ? 'item has' : 'items have'} reached spoilage and should be
+              isolated for composting or biogas disposal.
+            </li>
+            <li>
+              Overall batch health is currently at{' '}
+              <strong className="font-mono">{healthRate}%</strong> optimal freshness across{' '}
+              <strong className="font-mono">{stats.total}</strong> tracked items.
+            </li>
+          </ul>
+          <div className="insights-actions">
+            <Link to="/scanner" className="btn btn-primary">
+              <ScanLine size={16} /> Run New Inspection
+            </Link>
+            <Link to="/inventory" className="btn btn-secondary">
+              View Inventory <ArrowRight size={16} />
+            </Link>
           </div>
-        </div>
-      </div>
+        </section>
 
-      <div className="glass-card insights-card" style={{ marginTop: '24px', padding: '24px', backgroundColor: 'rgba(59, 130, 246, 0.05)', border: '1px solid rgba(59, 130, 246, 0.2)' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginBottom: '16px' }}>
-          <Info size={24} color="#3b82f6" />
-          <h3 style={{ margin: 0, color: '#3b82f6' }}>AI Inventory Insights</h3>
-        </div>
-        <ul style={{ listStyleType: 'disc', paddingLeft: '24px', color: '#e2e8f0', display: 'flex', flexDirection: 'column', gap: '12px' }}>
-          <li><strong>{stats.warning} items</strong> are nearing expiration and should be prioritized for use or discounted.</li>
-          <li><strong>{stats.spoiled} items</strong> have reached full spoilage. Please route these to composting or biogas processing according to disposal guidelines.</li>
-          <li>Overall inventory health is at <strong>{stats.total > 0 ? Math.round((stats.fresh / stats.total) * 100) : 0}%</strong> optimal freshness.</li>
-        </ul>
+        <section className="surface-card history-panel">
+          <div className="panel-header">
+            <h3>Recent ML Scan History</h3>
+            <span className="panel-meta">Latest logged classifications</span>
+          </div>
+
+          {scanHistory.length > 0 ? (
+            <div className="history-list">
+              {scanHistory.slice(0, 5).map((scan) => {
+                const badgeClass = (scan.freshness_category || 'fresh')
+                  .toLowerCase()
+                  .replace(/\s+/g, '-');
+                return (
+                  <div key={scan._id} className="history-row">
+                    <div>
+                      <strong>{scan.food_name}</strong>
+                      <div className="history-meta">
+                        <Clock size={12} />
+                        <span>
+                          {scan.created_at
+                            ? new Date(scan.created_at).toLocaleString()
+                            : 'Recent'}
+                        </span>
+                      </div>
+                    </div>
+                    <div className="history-right">
+                      <span className="font-mono history-score">
+                        {scan.freshness_score}%
+                      </span>
+                      <span className={`status-badge status-${badgeClass}`}>
+                        {scan.freshness_category}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="empty-history">
+              <p>
+                No persisted scan history records yet. Run an inspection in the Freshness
+                Scanner to log results.
+              </p>
+              <Link to="/scanner" className="btn btn-secondary">
+                Open Scanner
+              </Link>
+            </div>
+          )}
+        </section>
       </div>
-    </div>
+    </PageTransition>
   );
 };
 

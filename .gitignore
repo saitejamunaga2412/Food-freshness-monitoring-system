@@ -26,3 +26,5 @@ datasets/
 # Python
 __pycache__/
 *.pyc
+.venv/
+Image Analysis & Freshness/.venv/
