@@ -6,6 +6,7 @@ const jwt = require('jsonwebtoken');
 
 const app = require('../server');
 const { getJwtSecret, isPresentationModeEnabled } = require('../middleware/auth');
+const { loginLimiter, registerLimiter, scanLimiter } = require('../middleware/rateLimit');
 const User = require('../models/User');
 const ScanHistory = require('../models/ScanHistory');
 
@@ -55,9 +56,13 @@ function withEnv(vars, fn) {
     });
 }
 
+const VALID_JPEG_BYTES = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46]);
+const VALID_PNG_BYTES = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00]);
+const VALID_WEBP_BYTES = Buffer.from('RIFF\x00\x00\x00\x00WEBP', 'ascii');
+
 async function uploadImage(baseUrl, token, fieldName = 'image', filename = 'rotten_apple.jpg') {
   const form = new FormData();
-  const blob = new Blob([Buffer.from('fake-jpeg-bytes')], { type: 'image/jpeg' });
+  const blob = new Blob([VALID_JPEG_BYTES], { type: 'image/jpeg' });
   form.append(fieldName, blob, filename);
 
   const headers = {};
@@ -655,5 +660,315 @@ test('Inventory fail-closed DB handling, presentation mode, and cross-user isola
         assert.equal(delAdmin.status, 200);
       }
     );
+  });
+
+  await t.test('POST & PUT /api/inventory accept valid boundary scores (0, 50, 100) and reject invalid scores (-10, 101, non-numeric) -> 400', async () => {
+    await withEnv(
+      { NODE_ENV: 'development', ALLOW_PRESENTATION_MODE: 'true', JWT_SECRET: prodSecret },
+      async () => {
+        for (const badScore of [-10, 101, 'abc', null]) {
+          const badPost = await fetch(`${baseUrl}/api/inventory`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tokenA}` },
+            body: JSON.stringify({ name: 'Test', category: 'Produce', score: badScore, status: 'Fresh' })
+          });
+          assert.equal(badPost.status, 400, `Expected 400 for POST score=${String(badScore)}`);
+        }
+
+        const createdIds = [];
+        for (const goodScore of [0, 50, 100]) {
+          const goodPost = await fetch(`${baseUrl}/api/inventory`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tokenA}` },
+            body: JSON.stringify({ name: `Score-${goodScore}`, category: 'Produce', score: goodScore, status: 'Fresh' })
+          });
+          assert.equal(goodPost.status, 201, `Expected 201 for POST score=${goodScore}`);
+          const doc = await goodPost.json();
+          createdIds.push(doc._id);
+        }
+
+        const targetId = createdIds[0];
+        for (const badScore of [-10, 101, 'abc']) {
+          const badPut = await fetch(`${baseUrl}/api/inventory/${targetId}`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tokenA}` },
+            body: JSON.stringify({ score: badScore })
+          });
+          assert.equal(badPut.status, 400, `Expected 400 for PUT score=${String(badScore)}`);
+        }
+
+        for (const goodScore of [0, 50, 100]) {
+          const goodPut = await fetch(`${baseUrl}/api/inventory/${targetId}`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tokenA}` },
+            body: JSON.stringify({ score: goodScore })
+          });
+          assert.equal(goodPut.status, 200, `Expected 200 for PUT score=${goodScore}`);
+        }
+
+        for (const id of createdIds) {
+          await fetch(`${baseUrl}/api/inventory/${id}`, {
+            method: 'DELETE',
+            headers: { Authorization: `Bearer ${tokenA}` }
+          });
+        }
+      }
+    );
+  });
+});
+
+test('Phase 6: Upload validation, global JSON error middleware, rate limiting, and error redaction', async (t) => {
+  const { srv, baseUrl } = await startServer(app);
+  t.after(() => stopServer(srv));
+
+  const prodSecret = 'phase6-prod-secret';
+  const token = jwt.sign({ id: 'user-p6', role: 'Staff', email: 'p6@test.com', name: 'P6' }, prodSecret);
+
+  await t.test('Upload: valid JPG, PNG, and WEBP reach ML service -> 200', async () => {
+    let mlCalls = 0;
+    const ml = await createFakeMlServer((_req, res) => {
+      mlCalls++;
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ analysis: { foodName: 'Apple', status: 'FRESH', score: 95, confidence: 90 } }));
+    });
+
+    try {
+      await withEnv({ NODE_ENV: 'production', JWT_SECRET: prodSecret, PYTHON_API_URL: ml.url }, async () => {
+        for (const [mime, name, bytes] of [
+          ['image/jpeg', 'a.jpg', VALID_JPEG_BYTES],
+          ['image/png', 'b.png', VALID_PNG_BYTES],
+          ['image/webp', 'c.webp', VALID_WEBP_BYTES]
+        ]) {
+          const form = new FormData();
+          form.append('image', new Blob([bytes], { type: mime }), name);
+          const res = await fetch(`${baseUrl}/api/analysis/scan`, {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${token}` },
+            body: form
+          });
+          assert.equal(res.status, 200, `Expected 200 for ${mime}`);
+        }
+        assert.equal(mlCalls, 3);
+      });
+    } finally {
+      await stopServer(ml.srv);
+    }
+  });
+
+  await t.test('Upload: unsupported MIME/extension -> 400 and oversized (>5MB) -> 413 without reaching Python', async () => {
+    let mlCalls = 0;
+    const ml = await createFakeMlServer((_req, res) => {
+      mlCalls++;
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ analysis: { foodName: 'Apple', status: 'FRESH', score: 95, confidence: 90 } }));
+    });
+
+    try {
+      await withEnv({ NODE_ENV: 'production', JWT_SECRET: prodSecret, PYTHON_API_URL: ml.url }, async () => {
+        // Unsupported MIME
+        const txtForm = new FormData();
+        txtForm.append('image', new Blob([Buffer.from('plain')], { type: 'text/plain' }), 'notes.txt');
+        const txtRes = await fetch(`${baseUrl}/api/analysis/scan`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}` },
+          body: txtForm
+        });
+        assert.equal(txtRes.status, 400);
+        const txtBody = await txtRes.json();
+        assert.match(txtBody.message, /unsupported file type/i);
+
+        // Oversized (> 5MB) with valid JPEG header
+        const oversizedBuf = Buffer.alloc(5 * 1024 * 1024 + 1024, 1);
+        VALID_JPEG_BYTES.copy(oversizedBuf, 0);
+        const bigForm = new FormData();
+        bigForm.append('image', new Blob([oversizedBuf], { type: 'image/jpeg' }), 'big.jpg');
+        const bigRes = await fetch(`${baseUrl}/api/analysis/scan`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}` },
+          body: bigForm
+        });
+        assert.equal(bigRes.status, 413);
+        const bigBody = await bigRes.json();
+        assert.match(bigBody.message, /5 MB/i);
+
+        // Spoofed binary content (text bytes claiming image/jpeg + .jpg)
+        const spoofTextForm = new FormData();
+        spoofTextForm.append('image', new Blob([Buffer.from('not-an-image-at-all')], { type: 'image/jpeg' }), 'spoof.jpg');
+        const spoofTextRes = await fetch(`${baseUrl}/api/analysis/scan`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}` },
+          body: spoofTextForm
+        });
+        assert.equal(spoofTextRes.status, 400);
+        assert.match((await spoofTextRes.json()).message, /binary signature/i);
+
+        // Spoofed extension/MIME (PNG bytes claiming image/jpeg + .jpg)
+        const spoofExtForm = new FormData();
+        spoofExtForm.append('image', new Blob([VALID_PNG_BYTES], { type: 'image/jpeg' }), 'png-as-jpg.jpg');
+        const spoofExtRes = await fetch(`${baseUrl}/api/analysis/scan`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}` },
+          body: spoofExtForm
+        });
+        assert.equal(spoofExtRes.status, 400);
+        assert.match((await spoofExtRes.json()).message, /binary signature/i);
+
+        // Empty 0-byte image
+        const emptyForm = new FormData();
+        emptyForm.append('image', new Blob([Buffer.alloc(0)], { type: 'image/jpeg' }), 'empty.jpg');
+        const emptyRes = await fetch(`${baseUrl}/api/analysis/scan`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}` },
+          body: emptyForm
+        });
+        assert.equal(emptyRes.status, 400);
+
+        assert.equal(mlCalls, 0);
+      });
+    } finally {
+      await stopServer(ml.srv);
+    }
+  });
+
+  await t.test('Global JSON middleware: malformed JSON -> 400 JSON, CORS rejection -> 403 JSON, no stack traces', async () => {
+    await withEnv({ NODE_ENV: 'production', CORS_ORIGIN: 'https://allowed.example' }, async () => {
+      const badJson = await fetch(`${baseUrl}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{"email":"broken"'
+      });
+      assert.equal(badJson.status, 400);
+      assert.match(badJson.headers.get('content-type') || '', /application\/json/);
+      const badJsonBody = await badJson.json();
+      assert.match(badJsonBody.message, /malformed json/i);
+      assert.equal(badJsonBody.stack, undefined);
+
+      const badCors = await fetch(`${baseUrl}/api/health`, {
+        headers: { Origin: 'https://evil.example' }
+      });
+      assert.equal(badCors.status, 403);
+      assert.match(badCors.headers.get('content-type') || '', /application\/json/);
+      const badCorsBody = await badCors.json();
+      assert.match(badCorsBody.message, /CORS/i);
+    });
+  });
+
+  await t.test('Production error redaction: internal 500 error omits error.message while 400 validation stays clear', async () => {
+    const origReadyState = Object.getOwnPropertyDescriptor(mongoose.connection, 'readyState');
+    const origFindOne = User.findOne;
+    Object.defineProperty(mongoose.connection, 'readyState', { configurable: true, get: () => 1 });
+    User.findOne = async () => {
+      throw new Error('SECRET_INTERNAL_DB_HOST_LEAK');
+    };
+
+    try {
+      await withEnv({ NODE_ENV: 'production', JWT_SECRET: prodSecret }, async () => {
+        const res500 = await fetch(`${baseUrl}/api/auth/login`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email: 'a@test.com', password: 'Password123!' })
+        });
+        assert.equal(res500.status, 500);
+        const body500 = await res500.json();
+        assert.equal(body500.error, undefined);
+        assert.equal(JSON.stringify(body500).includes('SECRET_INTERNAL_DB_HOST_LEAK'), false);
+
+        const res400 = await fetch(`${baseUrl}/api/auth/login`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email: 'not-an-email', password: '123' })
+        });
+        assert.equal(res400.status, 400);
+        const body400 = await res400.json();
+        assert.match(body400.message, /valid email/i);
+      });
+    } finally {
+      if (origReadyState) Object.defineProperty(mongoose.connection, 'readyState', origReadyState);
+      else delete mongoose.connection.readyState;
+      User.findOne = origFindOne;
+    }
+  });
+
+  await t.test('Rate limiting: repeated login, register, and scan attempts return 429 when limit exceeded', async () => {
+    for (const limiter of [loginLimiter, registerLimiter, scanLimiter]) {
+      limiter.resetKey('127.0.0.1');
+      limiter.resetKey('::ffff:127.0.0.1');
+    }
+
+    await withEnv(
+      {
+        NODE_ENV: 'production',
+        JWT_SECRET: prodSecret,
+        RATE_LIMIT_LOGIN_MAX: '2',
+        RATE_LIMIT_REGISTER_MAX: '2',
+        RATE_LIMIT_SCAN_MAX: '2'
+      },
+      async () => {
+        const { srv: rlSrv, baseUrl: rlUrl } = await startServer(app);
+        try {
+          for (let i = 0; i < 2; i++) {
+            const r = await fetch(`${rlUrl}/api/auth/login`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ email: 'rl@test.com', password: 'Password123!' })
+            });
+            assert.notEqual(r.status, 429);
+          }
+          const rLogin429 = await fetch(`${rlUrl}/api/auth/login`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ email: 'rl@test.com', password: 'Password123!' })
+          });
+          assert.equal(rLogin429.status, 429);
+          const login429Body = await rLogin429.json();
+          assert.match(login429Body.message, /too many login/i);
+
+          for (let i = 0; i < 2; i++) {
+            const r = await fetch(`${rlUrl}/api/auth/register`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ name: 'RL', email: 'rl@test.com', password: 'Password123!' })
+            });
+            assert.notEqual(r.status, 429);
+          }
+          const rReg429 = await fetch(`${rlUrl}/api/auth/register`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ name: 'RL', email: 'rl@test.com', password: 'Password123!' })
+          });
+          assert.equal(rReg429.status, 429);
+
+          for (let i = 0; i < 2; i++) {
+            const r = await fetch(`${rlUrl}/api/analysis/scan`, {
+              method: 'POST',
+              headers: { Authorization: `Bearer ${token}` }
+            });
+            assert.notEqual(r.status, 429);
+          }
+          const rScan429 = await fetch(`${rlUrl}/api/analysis/scan`, {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${token}` }
+          });
+          assert.equal(rScan429.status, 429);
+        } finally {
+          await stopServer(rlSrv);
+        }
+      }
+    );
+  });
+
+  await t.test('TRUST_PROXY parser and /api/health endpoint', async () => {
+    assert.equal(app.parseTrustProxy('true', false), true);
+    assert.equal(app.parseTrustProxy('false', true), false);
+    assert.equal(app.parseTrustProxy('2', false), 2);
+    assert.equal(app.parseTrustProxy(undefined, true), 1);
+    assert.equal(app.parseTrustProxy(undefined, false), false);
+    assert.throws(() => app.parseTrustProxy('invalid-proxy', true), /Invalid TRUST_PROXY/);
+
+    const healthRes = await fetch(`${baseUrl}/api/health`);
+    assert.equal(healthRes.status, 200);
+    const healthBody = await healthRes.json();
+    assert.equal(healthBody.status, 'ok');
+    assert.equal(typeof healthBody.dbConnected, 'boolean');
   });
 });

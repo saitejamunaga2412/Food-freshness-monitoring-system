@@ -3,6 +3,7 @@ const router = express.Router();
 const FoodItem = require('../models/FoodItem');
 const mongoose = require('mongoose');
 const { authMiddleware, isPresentationModeEnabled } = require('../middleware/auth');
+const { formatServerError } = require('../middleware/errorHandler');
 
 // Enhanced Dummy data for presentation mode
 const DUMMY_INVENTORY = [
@@ -46,13 +47,51 @@ router.get('/', async (req, res) => {
     const items = await FoodItem.find(query).sort({ createdAt: -1 }).populate('addedBy', 'name');
     return res.json(items);
   } catch (error) {
-    return res.status(500).json({ message: 'Server error', error: error.message });
+    console.error('Inventory list error:', error.message);
+    return res.status(500).json(formatServerError(error, 'Unable to retrieve inventory.'));
   }
 });
+
+function validateScore(score) {
+  return typeof score === 'number' && Number.isFinite(score) && score >= 0 && score <= 100;
+}
+
+function validateInventoryPayload(body, { partial = false } = {}) {
+  if (!body || typeof body !== 'object') {
+    return 'Invalid request payload.';
+  }
+
+  if (!partial) {
+    if (typeof body.name !== 'string' || body.name.trim().length === 0) {
+      return 'Item name is required.';
+    }
+    if (typeof body.category !== 'string' || body.category.trim().length === 0) {
+      return 'Category is required.';
+    }
+  } else {
+    if (body.name !== undefined && (typeof body.name !== 'string' || body.name.trim().length === 0)) {
+      return 'Item name cannot be empty.';
+    }
+    if (body.category !== undefined && (typeof body.category !== 'string' || body.category.trim().length === 0)) {
+      return 'Category cannot be empty.';
+    }
+  }
+
+  if (body.score !== undefined && !validateScore(body.score)) {
+    return 'Freshness score must be a number between 0 and 100.';
+  }
+
+  return null;
+}
 
 // Add new food item
 router.post('/', async (req, res) => {
   try {
+    const validationError = validateInventoryPayload(req.body, { partial: false });
+    if (validationError) {
+      return res.status(400).json({ message: validationError });
+    }
+
     if (mongoose.connection.readyState !== 1) {
       if (!isPresentationModeEnabled()) {
         return res.status(503).json({
@@ -61,7 +100,12 @@ router.post('/', async (req, res) => {
       }
       const newItem = {
         _id: Math.random().toString(36).slice(2, 11),
-        ...req.body,
+        name: req.body.name.trim(),
+        category: req.body.category.trim(),
+        score: req.body.score !== undefined ? req.body.score : 100,
+        status: req.body.status || 'Fresh',
+        shelfLife: req.body.shelfLife,
+        recommendation: req.body.recommendation,
         addedBy: req.user.id,
         createdAt: new Date()
       };
@@ -70,8 +114,8 @@ router.post('/', async (req, res) => {
     }
 
     const newItem = new FoodItem({
-      name: req.body.name,
-      category: req.body.category,
+      name: req.body.name.trim(),
+      category: req.body.category.trim(),
       score: req.body.score,
       status: req.body.status,
       shelfLife: req.body.shelfLife,
@@ -83,13 +127,19 @@ router.post('/', async (req, res) => {
     await newItem.save();
     return res.status(201).json(newItem);
   } catch (error) {
-    return res.status(400).json({ message: 'Error adding item', error: error.message });
+    console.error('Inventory create error:', error.message);
+    return res.status(400).json(formatServerError(error, 'Unable to add inventory item.'));
   }
 });
 
 // Update food item (owner or Admin only)
 router.put('/:id', async (req, res) => {
   try {
+    const validationError = validateInventoryPayload(req.body, { partial: true });
+    if (validationError) {
+      return res.status(400).json({ message: validationError });
+    }
+
     if (mongoose.connection.readyState !== 1) {
       if (!isPresentationModeEnabled()) {
         return res.status(503).json({
@@ -129,7 +179,8 @@ router.put('/:id', async (req, res) => {
     await existing.save();
     return res.json(existing);
   } catch (error) {
-    return res.status(400).json({ message: 'Error updating item', error: error.message });
+    console.error('Inventory update error:', error.message);
+    return res.status(400).json(formatServerError(error, 'Unable to update inventory item.'));
   }
 });
 
@@ -164,7 +215,8 @@ router.delete('/:id', async (req, res) => {
     await FoodItem.findByIdAndDelete(req.params.id);
     return res.json({ message: 'Item deleted successfully' });
   } catch (error) {
-    return res.status(500).json({ message: 'Server error', error: error.message });
+    console.error('Inventory delete error:', error.message);
+    return res.status(500).json(formatServerError(error, 'Unable to delete inventory item.'));
   }
 });
 

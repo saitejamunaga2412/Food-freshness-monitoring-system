@@ -6,8 +6,24 @@ const dotenv = require('dotenv');
 
 dotenv.config({ path: path.join(__dirname, '.env') });
 
+function parseTrustProxy(rawValue, isProduction) {
+  if (rawValue === undefined || rawValue === null || String(rawValue).trim() === '') {
+    return isProduction ? 1 : false;
+  }
+  const normalized = String(rawValue).trim().toLowerCase();
+  if (normalized === 'true') return true;
+  if (normalized === 'false') return false;
+  if (/^\d+$/.test(normalized)) return Number(normalized);
+  throw new Error('Invalid TRUST_PROXY configuration: expected "true", "false", or a non-negative integer.');
+}
+
 const app = express();
 const PORT = process.env.PORT || 5000;
+
+app.set(
+  'trust proxy',
+  parseTrustProxy(process.env.TRUST_PROXY, process.env.NODE_ENV === 'production')
+);
 
 // Middleware
 const allowedOrigins = (process.env.CORS_ORIGIN || '')
@@ -37,6 +53,7 @@ const authRoutes = require('./routes/auth');
 const inventoryRoutes = require('./routes/inventory');
 const analysisRoutes = require('./routes/analysis');
 const { isPresentationModeEnabled } = require('./middleware/auth');
+const { globalErrorHandler } = require('./middleware/errorHandler');
 
 app.use('/api/auth', authRoutes);
 app.use('/api/inventory', inventoryRoutes);
@@ -52,6 +69,8 @@ app.get('/api/health', (req, res) => {
     dbConnected: mongoose.connection.readyState === 1
   });
 });
+
+app.use(globalErrorHandler);
 
 // Database
 const connectDB = async () => {
@@ -79,4 +98,5 @@ if (require.main === module) {
     connectDB();
 }
 
+app.parseTrustProxy = parseTrustProxy;
 module.exports = app;

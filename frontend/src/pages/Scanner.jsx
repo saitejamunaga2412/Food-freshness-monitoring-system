@@ -1,6 +1,7 @@
 import React, { useState, useRef, useEffect } from 'react';
 import {
   AlertCircle,
+  AlertTriangle,
   Camera,
   CheckCircle2,
   Droplets,
@@ -427,6 +428,15 @@ const Scanner = () => {
               <div className="model-tag">
                 <ShieldCheck size={15} />
                 <span>Engine: {result.details.model_type}</span>
+              </div>
+            )}
+
+            {result.historySaved === false && (
+              <div className="alert-banner alert-warning" role="status">
+                <AlertTriangle size={18} style={{ flexShrink: 0, marginTop: '1px' }} />
+                <span>
+                  {result.historyWarning || 'AI prediction completed, but scan history could not be saved.'}
+                </span>
               </div>
             )}
 

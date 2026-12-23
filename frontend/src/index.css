@@ -309,6 +309,12 @@ img {
   border: 1px solid var(--status-spoiled-border);
 }
 
+.alert-warning {
+  background-color: var(--status-warning-bg);
+  color: var(--status-warning);
+  border: 1px solid var(--status-warning-border);
+}
+
 .alert-success {
   background-color: var(--status-fresh-bg);
   color: var(--status-fresh);

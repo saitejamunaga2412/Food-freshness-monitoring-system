@@ -1,29 +1,40 @@
 services:
   # Python AI Engine Service
+  # Note: Uses type: web for Render Free/Starter plan compatibility; upgrade to type: pserv
+  # on a paid Render plan to restrict the ML engine to private internal networking only.
   - type: web
     name: freshdetect-engine
     env: python
     rootDir: "Image Analysis & Freshness"
     buildCommand: pip install -r requirements.txt
     startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /
     envVars:
       - key: PYTHON_VERSION
         value: 3.11.0
 
   # Node.js Backend Service
+  # Required manual variables in Render Dashboard:
+  #   - MONGODB_URI: MongoDB Atlas connection string
+  #   - CORS_ORIGIN: Deployed frontend origin (e.g. https://your-app.vercel.app)
   - type: web
     name: freshdetect-api
     env: node
     rootDir: backend
     buildCommand: npm install
     startCommand: node server.js
+    healthCheckPath: /api/health
     envVars:
       - key: NODE_ENV
         value: production
+      - key: TRUST_PROXY
+        value: "1"
       - key: MONGODB_URI
-        generateValue: true # Replace in dashboard with actual MongoDB URI
+        sync: false
       - key: JWT_SECRET
         generateValue: true
+      - key: CORS_ORIGIN
+        sync: false
       - key: PYTHON_API_URL
         fromService:
           type: web

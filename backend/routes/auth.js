@@ -5,6 +5,8 @@ const jwt = require('jsonwebtoken');
 const mongoose = require('mongoose');
 const User = require('../models/User');
 const { authMiddleware, getJwtSecret, isPresentationModeEnabled } = require('../middleware/auth');
+const { loginLimiter, registerLimiter } = require('../middleware/rateLimit');
+const { formatServerError } = require('../middleware/errorHandler');
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const DEFAULT_ROLE = 'Staff';
@@ -27,7 +29,7 @@ function signToken(user) {
 }
 
 // Register (public registration always assigns safe default Staff role)
-router.post('/register', async (req, res) => {
+router.post('/register', registerLimiter, async (req, res) => {
   try {
     const { name, email, password } = req.body || {};
 
@@ -93,12 +95,13 @@ router.post('/register', async (req, res) => {
       user: userPayload
     });
   } catch (error) {
-    return res.status(500).json({ message: 'Server error', error: error.message });
+    console.error('Register error:', error.message);
+    return res.status(500).json(formatServerError(error, 'Registration failed due to a server error.'));
   }
 });
 
 // Login
-router.post('/login', async (req, res) => {
+router.post('/login', loginLimiter, async (req, res) => {
   try {
     const { email, password } = req.body || {};
 
@@ -144,7 +147,8 @@ router.post('/login', async (req, res) => {
 
     return res.json({ token, user: userPayload });
   } catch (error) {
-    return res.status(500).json({ message: 'Server error', error: error.message });
+    console.error('Login error:', error.message);
+    return res.status(500).json(formatServerError(error, 'Login failed due to a server error.'));
   }
 });
 
@@ -173,7 +177,8 @@ router.get('/me', authMiddleware, async (req, res) => {
       }
     });
   } catch (error) {
-    return res.status(500).json({ message: 'Server error', error: error.message });
+    console.error('Get profile error:', error.message);
+    return res.status(500).json(formatServerError(error, 'Unable to load profile.'));
   }
 });
 
@@ -234,7 +239,8 @@ router.put('/profile', authMiddleware, async (req, res) => {
       }
     });
   } catch (error) {
-    return res.status(500).json({ message: 'Server error', error: error.message });
+    console.error('Update profile error:', error.message);
+    return res.status(500).json(formatServerError(error, 'Unable to update profile.'));
   }
 });
 

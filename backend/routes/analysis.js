@@ -1,5 +1,6 @@
 
 const express = require('express');
+const path = require('path');
 const router = express.Router();
 const multer = require('multer');
 const axios = require('axios');
@@ -7,10 +8,77 @@ const FormData = require('form-data');
 const mongoose = require('mongoose');
 const ScanHistory = require('../models/ScanHistory');
 const { authMiddleware, isPresentationModeEnabled } = require('../middleware/auth');
+const { scanLimiter } = require('../middleware/rateLimit');
+const { formatServerError } = require('../middleware/errorHandler');
 
-// Store uploaded image in memory
+const MAX_UPLOAD_BYTES = 5 * 1024 * 1024; // 5 MB
+const ALLOWED_IMAGE_MIME_TYPES = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp']);
+const ALLOWED_IMAGE_EXTENSIONS = new Set(['.jpg', '.jpeg', '.png', '.webp']);
+
+function detectImageSignature(buffer) {
+    if (!Buffer.isBuffer(buffer) || buffer.length < 4) return null;
+
+    // JPEG: FF D8 FF
+    if (buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
+        return 'jpeg';
+    }
+
+    // PNG: 89 50 4E 47 0D 0A 1A 0A
+    if (
+        buffer.length >= 8 &&
+        buffer[0] === 0x89 &&
+        buffer[1] === 0x50 &&
+        buffer[2] === 0x4e &&
+        buffer[3] === 0x47 &&
+        buffer[4] === 0x0d &&
+        buffer[5] === 0x0a &&
+        buffer[6] === 0x1a &&
+        buffer[7] === 0x0a
+    ) {
+        return 'png';
+    }
+
+    // WEBP: "RIFF" at 0..3 and "WEBP" at 8..11
+    if (
+        buffer.length >= 12 &&
+        buffer.toString('ascii', 0, 4) === 'RIFF' &&
+        buffer.toString('ascii', 8, 12) === 'WEBP'
+    ) {
+        return 'webp';
+    }
+
+    return null;
+}
+
+function signatureMatchesMetadata(signature, mime, ext) {
+    if (signature === 'jpeg') {
+        return (mime === 'image/jpeg' || mime === 'image/jpg') && (ext === '.jpg' || ext === '.jpeg');
+    }
+    if (signature === 'png') {
+        return mime === 'image/png' && ext === '.png';
+    }
+    if (signature === 'webp') {
+        return mime === 'image/webp' && ext === '.webp';
+    }
+    return false;
+}
+
+// Store uploaded image in memory with strict size and image-type limits
 const storage = multer.memoryStorage();
-const upload = multer({ storage });
+const upload = multer({
+    storage,
+    limits: { fileSize: MAX_UPLOAD_BYTES },
+    fileFilter: (_req, file, cb) => {
+        const mime = (file.mimetype || '').toLowerCase();
+        const ext = path.extname(file.originalname || '').toLowerCase();
+        if (!ALLOWED_IMAGE_MIME_TYPES.has(mime) || !ALLOWED_IMAGE_EXTENSIONS.has(ext)) {
+            const err = new Error('Unsupported file type. Only JPG, JPEG, PNG, and WEBP images are allowed.');
+            err.statusCode = 400;
+            return cb(err);
+        }
+        return cb(null, true);
+    }
+});
 
 const ALLOWED_ML_STATUSES = new Set(['FRESH', 'SPOILED']);
 
@@ -74,19 +142,26 @@ router.get('/history', authMiddleware, async (req, res) => {
             .limit(50);
         return res.json(history);
     } catch (error) {
-        return res.status(500).json({
-            message: 'Error fetching scan history',
-            error: error.message
-        });
+        console.error('History fetch error:', error.message);
+        return res.status(500).json(formatServerError(error, 'Error fetching scan history.'));
     }
 });
 
 // POST: Analyze food image
-router.post('/scan', authMiddleware, upload.single('image'), async (req, res) => {
+router.post('/scan', authMiddleware, scanLimiter, upload.single('image'), async (req, res) => {
     try {
         if (!req.file) {
             return res.status(400).json({
                 message: 'No image uploaded'
+            });
+        }
+
+        const mime = (req.file.mimetype || '').toLowerCase();
+        const ext = path.extname(req.file.originalname || '').toLowerCase();
+        const detectedSignature = detectImageSignature(req.file.buffer);
+        if (!detectedSignature || !signatureMatchesMetadata(detectedSignature, mime, ext)) {
+            return res.status(400).json({
+                message: 'Invalid or corrupted image file. Binary signature must match JPG, PNG, or WEBP.'
             });
         }
 
@@ -389,13 +464,14 @@ router.post('/scan', authMiddleware, upload.single('image'), async (req, res) =>
         console.error('Error during AI analysis:', error.message);
 
         if (error.response) {
-            return res.status(error.response.status).json(error.response.data);
+            return res.status(error.response.status).json(
+                formatServerError(error, 'Error from AI analysis engine.')
+            );
         }
 
-        return res.status(500).json({
-            message: 'Error connecting to AI analysis engine',
-            error: error.message
-        });
+        return res.status(500).json(
+            formatServerError(error, 'Error connecting to AI analysis engine.')
+        );
     }
 });
 

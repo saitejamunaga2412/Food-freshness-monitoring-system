@@ -32,20 +32,33 @@ const Dashboard = () => {
   const [scanHistory, setScanHistory] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [historyError, setHistoryError] = useState('');
 
   useEffect(() => {
     let active = true;
 
     const loadDashboardData = async () => {
       try {
-        const [invData, histData] = await Promise.all([
+        const [invResult, histResult] = await Promise.allSettled([
           apiRequest('/api/inventory'),
-          apiRequest('/api/analysis/history').catch(() => [])
+          apiRequest('/api/analysis/history')
         ]);
 
         if (!active) return;
-        setInventory(Array.isArray(invData) ? invData : []);
-        setScanHistory(Array.isArray(histData) ? histData : []);
+
+        if (invResult.status === 'fulfilled') {
+          setInventory(Array.isArray(invResult.value) ? invResult.value : []);
+        } else {
+          setError(invResult.reason?.message || 'Unable to load dashboard telemetry.');
+        }
+
+        if (histResult.status === 'fulfilled') {
+          setScanHistory(Array.isArray(histResult.value) ? histResult.value : []);
+          setHistoryError('');
+        } else {
+          setScanHistory([]);
+          setHistoryError(histResult.reason?.message || 'Unable to retrieve scan history.');
+        }
       } catch (err) {
         if (!active) return;
         setError(err.message || 'Unable to load dashboard telemetry.');
@@ -289,7 +302,12 @@ const Dashboard = () => {
             <span className="panel-meta">Latest logged classifications</span>
           </div>
 
-          {scanHistory.length > 0 ? (
+          {historyError ? (
+            <div className="alert-banner alert-error" role="alert">
+              <AlertCircle size={18} style={{ flexShrink: 0, marginTop: '1px' }} />
+              <span>{historyError}</span>
+            </div>
+          ) : scanHistory.length > 0 ? (
             <div className="history-list">
               {scanHistory.slice(0, 5).map((scan) => {
                 const badgeClass = (scan.freshness_category || 'fresh')
