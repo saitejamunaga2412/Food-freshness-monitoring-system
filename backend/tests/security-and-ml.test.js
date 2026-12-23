@@ -970,5 +970,17 @@ test('Phase 6: Upload validation, global JSON error middleware, rate limiting, a
     const healthBody = await healthRes.json();
     assert.equal(healthBody.status, 'ok');
     assert.equal(typeof healthBody.dbConnected, 'boolean');
+    assert.equal(healthBody.dbState, 'disconnected');
+
+    const origReadyState = Object.getOwnPropertyDescriptor(mongoose.connection, 'readyState');
+    Object.defineProperty(mongoose.connection, 'readyState', { configurable: true, get: () => 1 });
+    try {
+      const connectedHealth = await (await fetch(`${baseUrl}/api/health`)).json();
+      assert.equal(connectedHealth.dbConnected, true);
+      assert.equal(connectedHealth.dbState, 'connected');
+    } finally {
+      if (origReadyState) Object.defineProperty(mongoose.connection, 'readyState', origReadyState);
+      else delete mongoose.connection.readyState;
+    }
   });
 });
